@@ -1,0 +1,5 @@
+insightface
+onnxruntime
+numpy
+opencv-python-headless
+pillow-heif
