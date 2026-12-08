@@ -1,12 +1,12 @@
 # facesort
 
-Sort images by face recognition. Drop photos into `raw-data/`, provide reference faces in `face-src/`, and the script moves every image containing a known face into `cleaned-data/`. Non-matching images are moved to `unmatched-data/`.
+Sort images by face recognition. Drop photos into `raw-data/`, provide reference faces in `face-src/`, and the script moves every image containing a known face into a per-person folder under `cleaned-data/`. Non-matching images are moved to `unmatched-data/`.
 
-Uses [InsightFace](https://github.com/deepinsight/insightface) (ArcFace / buffalo_l) for detection and 512-d embedding comparison.
+Uses [InsightFace](https://github.com/deepinsight/insightface) 2.x (SCRFD detection + ArcFace ResNet-100 / antelopev2 by default) for 512-d embedding comparison.
 
 ## Prerequisites
 
-- Python 3.9+
+- Python 3.10+ (InsightFace 2.x requirement; tested on 3.12 — `brew install python@3.12`)
 - pip
 
 ## Setup
@@ -15,61 +15,56 @@ Uses [InsightFace](https://github.com/deepinsight/insightface) (ArcFace / buffal
 git clone <repo-url> facesort
 cd facesort
 
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate   # On Windows: .venv\Scripts\activate
 
 pip install -r requirements.txt
 ```
 
-On the first run the InsightFace `buffalo_l` model (~280 MB) is downloaded automatically to `~/.insightface/models/`.
+On the first run the selected model pack is downloaded automatically to `~/.insightface/models/` (antelopev2 ≈ 340 MB). The script also fixes antelopev2's nested-folder zip layout for you. On Apple silicon, ONNX Runtime's CoreML provider is used automatically.
 
 ## Directory structure
 
 ```
 facesort/
-├── face-src/          # Reference faces (you provide these)
+├── face-src/              # Reference faces (you provide these)
 │   ├── alice/
 │   │   ├── 1.jpg
-│   │   └── 2.jpg      # Multiple refs per person supported
-│   ├── bob/
-│   │   └── 1.jpg
-│   └── ...
-├── raw-data/          # Images to sort (flat or nested)
-├── cleaned-data/      # Matched images end up here (flat)
-├── unmatched-data/    # Non-matching images end up here (flat)
+│   │   └── 2.jpg          # Multiple refs per person strongly recommended
+│   └── bob/1.jpg
+├── raw-data/              # Images to sort (flat or nested)
+├── cleaned-data/          # Matched images, one folder per person
+│   ├── alice/
+│   └── bob/
+├── unmatched-data/
+│   ├── unknown/           # Faces found, but nobody you know
+│   ├── no-face/           # No usable face detected
+│   └── unreadable/        # Corrupt / undecodable files
+├── sort-report.csv        # Per-file result, matched people and scores
 ├── sort_faces.py
 └── requirements.txt
 ```
 
 ## Adding reference faces
 
-Create a subfolder under `face-src/` for each person, named however you like. Put one or more clear photos of that person's face inside. The script picks the largest face in each reference image, so group shots work as long as the target person's face is the most prominent.
-
-```bash
-mkdir -p face-src/alice
-cp ~/photos/alice_portrait.jpg face-src/alice/1.jpg
-```
+Create a subfolder under `face-src/` for each person and put one or more clear photos of that person inside. The largest face in each reference image is used (the script warns when several faces are similarly sized). 3–5 photos per person with different angles, lighting and ages give much better recall than one.
 
 ## Usage
 
 ```bash
 source .venv/bin/activate
 
-# Run with defaults
+# Preview what would happen, without touching files
+python sort_faces.py --dry-run
+
+# Sort (moves files)
 python sort_faces.py
 
-# Custom threshold (lower = more lenient, higher = stricter)
-python sort_faces.py --threshold 0.35
+# Keep the originals, copy group photos into every matched person's folder
+python sort_faces.py --copy --multi copy
 
-# All options
-python sort_faces.py \
-  --face-src face-src \
-  --raw-data raw-data \
-  --cleaned-data cleaned-data \
-  --unmatched-data unmatched-data \
-  --threshold 0.4 \
-  --det-size 640 \
-  --gpu -1
+# Old behaviour: everything matched in one flat folder, buffalo_l model
+python sort_faces.py --layout flat --model buffalo_l
 ```
 
 ## Options
@@ -80,23 +75,35 @@ python sort_faces.py \
 | `--raw-data` | `raw-data` | Directory containing images to process |
 | `--cleaned-data` | `cleaned-data` | Destination for matched images |
 | `--unmatched-data` | `unmatched-data` | Destination for non-matching images |
-| `--threshold` | `0.4` | Cosine similarity threshold (0-1) |
-| `--det-size` | `640` | Face detection resolution in pixels |
-| `--gpu` | `-1` | GPU device index; `-1` for CPU |
+| `--model` | `antelopev2` | Model pack: `antelopev2` (ResNet-100 @ Glint360K), `buffalo_l`, `raccoon_l`, `buffalo_s`, `raccoon_s` |
+| `--threshold` | `0.4` | Cosine similarity needed for a match |
+| `--margin` | `0.05` | A face must beat the runner-up person by this much, else it's treated as ambiguous |
+| `--min-face` | `40` | Ignore faces smaller than this (px) — tiny background faces cause false matches |
+| `--min-det-score` | `0.6` | Ignore low-confidence detections |
+| `--det-size` | `0` | Detection resolution; `0` = auto multi-scale (128 + 640) |
+| `--no-flip-tta` | off | Disable mirrored-face embedding averaging (faster, slightly less robust) |
+| `--try-rotations` | off | Retry sideways/upside-down images when no face is found |
+| `--layout` | `person` | `person` = per-person / per-reason folders; `flat` = old single folders |
+| `--multi` | `best` | Group photos: `best` person's folder, `copy` into each person's folder, or `group` → `cleaned-data/_group/` |
+| `--copy` | off | Copy instead of move |
+| `--dry-run` | off | Don't touch files; print and write the report only |
+| `--report` | `sort-report.csv` | CSV report path (`''` to disable) |
+| `--gpu` | `-1` | CUDA device index (needs `onnxruntime-gpu`); `-1` = auto (CoreML on Mac, else CPU) |
 
 ## Supported formats
 
-JPG, JPEG, PNG, WebP, BMP, TIFF, HEIC, HEIF.
+JPG, JPEG, PNG, WebP, BMP, TIFF, HEIC, HEIF. EXIF orientation is honoured.
 
 ## How it works
 
-1. Loads every image in `face-src/{name}/`, detects the dominant face, and extracts a 512-dimensional ArcFace embedding.
-2. Stacks all reference embeddings into a single NumPy matrix for vectorized comparison.
-3. Recursively scans `raw-data/` for images. For each image, detects all faces and computes cosine similarity against the reference matrix.
-4. If any face in the image exceeds the similarity threshold against any reference, the image is moved to `cleaned-data/`. Otherwise it is moved to `unmatched-data/`.
+1. For each person in `face-src/`, detects the dominant face in every reference photo and computes an embedding (averaged with the mirrored face). Each person keeps all reference embeddings plus their normalised centroid.
+2. Scans `raw-data/` recursively. For every detected face that is large and confident enough, the score for a person is the best of (closest single reference, centroid similarity).
+3. A face is assigned to the top person only if the score is ≥ `--threshold` **and** beats the runner-up by `--margin`.
+4. Images with at least one assigned face go to `cleaned-data/{person}/`; others go to `unmatched-data/{unknown,no-face,unreadable}/`. Every decision is logged in `sort-report.csv`.
 
 ## Tips
 
-- **Threshold tuning**: Start with `0.4`. If you get false positives, raise to `0.45`-`0.5`. If you're missing matches, lower to `0.3`-`0.35`.
-- **Multiple references**: Adding 2-3 reference photos per person (different angles/lighting) improves recall.
-- **GPU acceleration**: Install `onnxruntime-gpu` instead of `onnxruntime` and pass `--gpu 0` to use CUDA.
+- **Run `--dry-run` first** and check `sort-report.csv`: the `best_score` column shows how close calls were.
+- **Threshold tuning**: false positives → raise to `0.45`–`0.5`; missed matches → lower to `0.3`–`0.35`, or better, add more reference photos.
+- **Look-alike relatives**: the script prints a NOTE when two people's references are similar; add more varied references for both and consider raising `--margin`.
+- **Model licence**: InsightFace's pretrained models are for non-commercial use only.
